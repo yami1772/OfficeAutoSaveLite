@@ -33,6 +33,5 @@ Microsoft Office 自带的“自动恢复”存在两个常见痛点：
 
 ## 快速使用
 
-1. **直接运行**：双击 `OfficeAutoSaveLite.exe`（无需安装 AutoHotkey，首次运行会自动生成同目录 `.ini` 配置文件）。
-2. **源码运行 / 编译**：安装 [AutoHotkey v2.0+](https://www.autohotkey.com/) 后直接运行 `.ahk`，或使用 `Ahk2Exe` 编译。
-3. **常用配置**：在主界面勾选需保护的 Office 组件、设置自定义备份目录、保存间隔（分钟）与最大保留天数即可。
+1. **直接运行**：前往 [Releases](https://github.com/yami1772/OfficeAutoSaveLite/releases) 下载或直接双击 `OfficeAutoSaveLite.exe` 即可运行（首次运行会自动生成同目录 `.ini` 配置文件）。
+2. **常用配置**：在主界面勾选需保护的 Office 组件、设置自定义备份目录、保存间隔（分钟）与最大保留天数即可；也可按 `Ctrl + Alt + S` 立即触发保存。
