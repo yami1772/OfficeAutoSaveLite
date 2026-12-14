@@ -12,13 +12,16 @@ Persistent(true)
 
 ; --- 全局参数与默认配置 ---
 global AppName           := "Office 自动保存 (精简版)"
-global AppVersion       := "v2.0"
+global AppVersion       := "v2.1"
 global ConfigFile       := A_ScriptDir "\OfficeAutoSaveLite.ini"
 global IconFile         := A_ScriptDir "\WordAutoSave.ico"
 
 global SaveIntervalMin  := 3                              ; 定时保存间隔 (分钟)
 global TimerEnabled     := true                           ; 是否开启定时同步
 global EnableBackupCopy := true                           ; 是否保存带时间戳的副本
+global EnableSubfolder  := true                           ; 是否按文档名建子目录归档
+global EnableAutoCleanup := true                          ; 是否开启近密远疏自动精简 (进回收站)
+global KeepDays         := 30                             ; 历史副本最大保留天数
 global BackupDir        := A_MyDocuments "\OfficeBackups" ; 副本备份目录
 global StartMinimized   := false                          ; 启动时是否最小化到托盘
 
@@ -40,13 +43,13 @@ StartTimer()
 ; 启动时如无特别配置则显示主面板 (自动记忆窗口尺寸)
 if (!StartMinimized) {
     savedW := 540
-    savedH := 360
+    savedH := 395
     try {
         savedW := Max(520, Integer(IniRead(ConfigFile, "Settings", "GuiW", "540")))
-        savedH := Max(340, Integer(IniRead(ConfigFile, "Settings", "GuiH", "360")))
+        savedH := Max(380, Integer(IniRead(ConfigFile, "Settings", "GuiH", "395")))
     } catch {
         savedW := 540
-        savedH := 360
+        savedH := 395
     }
     MyGui.Show("w" savedW " h" savedH)
 }
@@ -73,7 +76,7 @@ AutoSaveRoutine()
 ExecuteSaveCore(isManual := false)
 {
     global LastSaveTime, LastSaveResult
-    global EnableBackupCopy, BackupDir
+    global EnableBackupCopy, EnableSubfolder, EnableAutoCleanup, KeepDays, BackupDir
     global EnableWord, EnableExcel, EnablePPT
     static lastBackupMap := Map()
 
@@ -194,11 +197,23 @@ ExecuteSaveCore(isManual := false)
                     ; 手动触发、首次归档或文件内容发生变动时生成新时间戳副本
                     if (isManual || !lastBackupMap.Has(cacheKey) || lastBackupMap[cacheKey] != fSig) {
                         SplitPath(localPath, &oFileName, &oDir, &oExt, &oNameNoExt)
-                        targetFile := BackupDir "\" oNameNoExt "_" timestamp "." oExt
+                        destDir := BackupDir
+                        if (EnableSubfolder) {
+                            safeSub := SanitizeFolderName(oNameNoExt)
+                            destDir := BackupDir "\" safeSub
+                            if (!DirExist(destDir))
+                                DirCreate(destDir)
+                        }
+                        targetFile := destDir "\" oNameNoExt "_" timestamp "." oExt
                         FileCopy(localPath, targetFile, 1)
                         lastBackupMap[cacheKey] := fSig
                         backupCount++
                         lastCopiedDoc := oNameNoExt "_" timestamp "." oExt
+
+                        ; 触发该文档的近密远疏自动精简 (超期/冗余副本安全移入回收站)
+                        if (EnableAutoCleanup) {
+                            PruneDocBackups(destDir, oNameNoExt, oExt, KeepDays)
+                        }
                     }
                 }
             }
@@ -629,10 +644,10 @@ InitGui()
     global MyGui, IconFile
     global txtStatusDot, txtSyncStatus, txtLastResult, txtLastTime
     global chkWord, chkExcel, chkPPT
-    global chkBackup, edtBackupDir, edtInterval, btnToggle, btnSaveNow
+    global chkBackup, chkSubfolder, chkCleanup, edtKeepDays, edtBackupDir, edtInterval, btnToggle, btnSaveNow
     global sep1, sep2, sep3, btnBrowse, btnOpenDir, btnMin, lblRes, lblTime
 
-    MyGui := Gui("+Resize +MinSize520x350", AppName " " AppVersion)
+    MyGui := Gui("+Resize +MinSize520x380", AppName " " AppVersion)
     MyGui.BackColor := "FFFFFF"
     MyGui.SetFont("s9", "Microsoft YaHei UI")
 
@@ -704,6 +719,22 @@ InitGui()
     btnBrowse := MyGui.Add("Button", "x+8 yp-1 w82 h26", "选择目录...")
     btnBrowse.SetFont("s9 norm")
     btnBrowse.OnEvent("Click", OnBrowseBackupDir)
+
+    ; 4.1 目录归类与自动精简策略 (方案1 + 方案3)
+    chkSubfolder := MyGui.Add("Checkbox", "xm y+10", "按文档分文件夹")
+    chkSubfolder.SetFont("s9 norm")
+    chkSubfolder.Value := EnableSubfolder ? 1 : 0
+    chkSubfolder.OnEvent("Click", OnSubfolderChanged)
+
+    chkCleanup := MyGui.Add("Checkbox", "x+15 yp", "近密远疏精简 (超")
+    chkCleanup.SetFont("s9 norm")
+    chkCleanup.Value := EnableAutoCleanup ? 1 : 0
+    chkCleanup.OnEvent("Click", OnCleanupChanged)
+
+    edtKeepDays := MyGui.Add("Edit", "x+2 yp-3 w38 Number Center", KeepDays)
+    edtKeepDays.OnEvent("LoseFocus", OnKeepDaysChanged)
+    lblDaysUnit := MyGui.Add("Text", "x+4 yp+3", "天进回收站)")
+    lblDaysUnit.SetFont("s9 norm")
 
     ; 5. 保存间隔与底部控制
     lblInterval := MyGui.Add("Text", "xm y+12", "保存间隔:")
@@ -848,6 +879,128 @@ OnBackupCheckboxChanged(*)
     SaveConfig()
 }
 
+OnSubfolderChanged(*)
+{
+    global chkSubfolder, EnableSubfolder
+    EnableSubfolder := (chkSubfolder.Value == 1)
+    SaveConfig()
+}
+
+OnCleanupChanged(*)
+{
+    global chkCleanup, EnableAutoCleanup
+    EnableAutoCleanup := (chkCleanup.Value == 1)
+    SaveConfig()
+}
+
+OnKeepDaysChanged(*)
+{
+    global edtKeepDays, KeepDays
+    try {
+        val := Integer(edtKeepDays.Value)
+        if (val < 1)
+            val := 1
+        KeepDays := val
+        edtKeepDays.Value := KeepDays
+        SaveConfig()
+    }
+}
+
+; ------------------------------------------------------------------------------
+; 目录名安全清洗 & 近密远疏历史副本精简 (GFS 策略，超期安全移入回收站)
+; ------------------------------------------------------------------------------
+SanitizeFolderName(name)
+{
+    cleaned := Trim(name, " .")
+    cleaned := RegExReplace(cleaned, '[\\/:*?"<>|]', "_")
+    return (cleaned != "") ? cleaned : "Document"
+}
+
+; 保留策略:
+;   - 永远保底保留最新 1 份
+;   - 24 小时内: 全部保留
+;   - 1 ~ 7 天: 每天保留当天最新 1 份
+;   - 7 ~ maxDays 天: 每周保留当周最新 1 份
+;   - 超过 maxDays 天: 安全移入回收站
+PruneDocBackups(docDir, nameNoExt, ext, maxDays := 30)
+{
+    if (!DirExist(docDir) || nameNoExt == "" || ext == "")
+        return 0
+
+    now := A_Now
+    items := []
+    prefix := nameNoExt "_"
+    escapedPrefix := "\Q" prefix "\E"
+    escapedExt := "\Q" ext "\E"
+    pattern := "^" escapedPrefix "(\d{8})_(\d{6})\." escapedExt "$"
+
+    Loop Files, docDir "\" nameNoExt "_*." ext {
+        if (RegExMatch(A_LoopFileName, pattern, &m)) {
+            ts := m[1] m[2]
+            items.Push({ path: A_LoopFileFullPath, ts: ts, dateStr: m[1] })
+        }
+    }
+
+    if (items.Length <= 1)
+        return 0
+
+    ; 按时间戳从新到旧排序 (使用简单的冒泡/插入排序，AHK v2 数组无内置 Sort)
+    n := items.Length
+    Loop n - 1 {
+        i := A_Index
+        j := i + 1
+        while (j <= n) {
+            if (items[j].ts > items[i].ts) {
+                tmp := items[i]
+                items[i] := items[j]
+                items[j] := tmp
+            }
+            j++
+        }
+    }
+
+    keptDays  := Map()
+    keptWeeks := Map()
+    recycledCount := 0
+
+    for idx, it in items {
+        yw := FormatTime(it.ts, "YWeek")
+
+        ; 永远保留最新第 1 份，并记录其所属日/周桶避免同日/同周重复保留
+        if (idx == 1) {
+            keptDays[it.dateStr] := true
+            keptWeeks[yw] := true
+            continue
+        }
+
+        ageHours := DateDiff(now, it.ts, "Hours")
+        ageDays  := ageHours / 24.0
+        keep := false
+
+        if (ageHours < 24) {
+            keep := true
+        } else if (ageDays <= 7) {
+            if (!keptDays.Has(it.dateStr)) {
+                keptDays[it.dateStr] := true
+                keep := true
+            }
+        } else if (ageDays <= maxDays) {
+            if (!keptWeeks.Has(yw)) {
+                keptWeeks[yw] := true
+                keep := true
+            }
+        }
+
+        if (!keep) {
+            try {
+                FileRecycle(it.path)
+                recycledCount++
+            }
+        }
+    }
+    return recycledCount
+}
+
 OnBrowseBackupDir(*)
 {
     global edtBackupDir, BackupDir
@@ -914,28 +1067,34 @@ InitTrayMenu()
 ; ==============================================================================
 LoadConfig()
 {
-    global SaveIntervalMin, TimerEnabled, EnableBackupCopy, BackupDir, StartMinimized, ConfigFile
+    global SaveIntervalMin, TimerEnabled, EnableBackupCopy, EnableSubfolder, EnableAutoCleanup, KeepDays, BackupDir, StartMinimized, ConfigFile
     global EnableWord, EnableExcel, EnablePPT
     try {
-        SaveIntervalMin  := Integer(IniRead(ConfigFile, "Settings", "Interval", "3"))
-        TimerEnabled     := (IniRead(ConfigFile, "Settings", "TimerEnabled", "1") = "1")
-        EnableBackupCopy := (IniRead(ConfigFile, "Settings", "EnableBackupCopy", "1") = "1")
-        BackupDir        := IniRead(ConfigFile, "Settings", "BackupDir", A_MyDocuments "\OfficeBackups")
-        StartMinimized   := (IniRead(ConfigFile, "Settings", "StartMinimized", "0") = "1")
-        EnableWord       := (IniRead(ConfigFile, "Settings", "EnableWord", "1") = "1")
-        EnableExcel      := (IniRead(ConfigFile, "Settings", "EnableExcel", "1") = "1")
-        EnablePPT        := (IniRead(ConfigFile, "Settings", "EnablePPT", "1") = "1")
+        SaveIntervalMin   := Integer(IniRead(ConfigFile, "Settings", "Interval", "3"))
+        TimerEnabled      := (IniRead(ConfigFile, "Settings", "TimerEnabled", "1") = "1")
+        EnableBackupCopy  := (IniRead(ConfigFile, "Settings", "EnableBackupCopy", "1") = "1")
+        EnableSubfolder   := (IniRead(ConfigFile, "Settings", "EnableSubfolder", "1") = "1")
+        EnableAutoCleanup := (IniRead(ConfigFile, "Settings", "EnableAutoCleanup", "1") = "1")
+        KeepDays          := Max(1, Integer(IniRead(ConfigFile, "Settings", "KeepDays", "30")))
+        BackupDir         := IniRead(ConfigFile, "Settings", "BackupDir", A_MyDocuments "\OfficeBackups")
+        StartMinimized    := (IniRead(ConfigFile, "Settings", "StartMinimized", "0") = "1")
+        EnableWord        := (IniRead(ConfigFile, "Settings", "EnableWord", "1") = "1")
+        EnableExcel       := (IniRead(ConfigFile, "Settings", "EnableExcel", "1") = "1")
+        EnablePPT         := (IniRead(ConfigFile, "Settings", "EnablePPT", "1") = "1")
     }
 }
 
 SaveConfig()
 {
-    global SaveIntervalMin, TimerEnabled, EnableBackupCopy, BackupDir, StartMinimized, ConfigFile
+    global SaveIntervalMin, TimerEnabled, EnableBackupCopy, EnableSubfolder, EnableAutoCleanup, KeepDays, BackupDir, StartMinimized, ConfigFile
     global EnableWord, EnableExcel, EnablePPT
     try {
         IniWrite(SaveIntervalMin,               ConfigFile, "Settings", "Interval")
         IniWrite(TimerEnabled ? "1" : "0",      ConfigFile, "Settings", "TimerEnabled")
         IniWrite(EnableBackupCopy ? "1" : "0",  ConfigFile, "Settings", "EnableBackupCopy")
+        IniWrite(EnableSubfolder ? "1" : "0",   ConfigFile, "Settings", "EnableSubfolder")
+        IniWrite(EnableAutoCleanup ? "1" : "0", ConfigFile, "Settings", "EnableAutoCleanup")
+        IniWrite(KeepDays,                      ConfigFile, "Settings", "KeepDays")
         IniWrite(BackupDir,                     ConfigFile, "Settings", "BackupDir")
         IniWrite(StartMinimized ? "1" : "0",    ConfigFile, "Settings", "StartMinimized")
         IniWrite(EnableWord ? "1" : "0",        ConfigFile, "Settings", "EnableWord")
