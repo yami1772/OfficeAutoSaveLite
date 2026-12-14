@@ -1,0 +1,17 @@
+# User config & local state
+*.ini
+*.log
+*.tmp
+~$*
+*.bak_*
+
+# Local workspace / unrelated scripts & archives
+.trash/
+Bookmark/
+BootStartupProfiler/
+StaggeredStartup/
+translate_chapters.py
+OfficeAutoSaveBackup.ahk
+WordAutoSave.ahk
+使用说明.md
+启动_Office自动保存.bat
